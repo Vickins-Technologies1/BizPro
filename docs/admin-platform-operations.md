@@ -15,7 +15,7 @@ Set these values in the admin deployment and local `apps/admin/.env.local`:
 | `BETTER_AUTH_SECRET` | Unique Better Auth signing/encryption secret with at least 32 bytes. |
 | `ADMIN_API_SIGNING_SECRET` | HMAC secret shared only by the admin server and API. Use at least 32 random bytes. |
 | `PLATFORM_ERROR_INGEST_KEY` | Error intake secret shared only by the admin server and API. Use a different random value from the signing secret. |
-| `ADMIN_API_BASE_URL` | API origin and `/api` prefix, for example `https://api.example.com/api`. Production requires HTTPS. |
+| `ADMIN_API_BASE_URL` | API origin and `/api` prefix. Production is currently `https://bizpro-server-u6vceulhlq-ww.a.run.app/api` and requires HTTPS. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM_NAME`, `MAIL_FROM_ADDRESS` | SMTP delivery for administrator password resets. Reset requests fail safely when delivery is not configured. |
 
 Set `ADMIN_API_SIGNING_SECRET` and `PLATFORM_ERROR_INGEST_KEY` to matching values in the API deployment and the admin deployment. Keep `BETTER_AUTH_SECRET` unique to the admin application. `SUPPORT_API_KEY` remains for legacy internal consumers; the browser-facing admin proxy does not forward it.

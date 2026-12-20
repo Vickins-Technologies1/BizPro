@@ -8,12 +8,13 @@ import { hasPlatformAdminPermission, PLATFORM_ADMIN_ROLE_LABELS, type PlatformAd
 import { adminAuthClient } from "../lib/auth-client";
 import { AdminSection } from "./AdminSection";
 
-type NavIconName = "dashboard" | "businesses" | "employees" | "devices" | "sync" | "errors" | "subscriptions" | "payments" | "reports" | "health" | "api" | "support" | "settings" | "audit" | "admins";
+type NavIconName = "dashboard" | "businesses" | "employees" | "devices" | "sync" | "errors" | "subscriptions" | "payments" | "reports" | "health" | "api" | "support" | "settings" | "audit" | "admins" | "notifications";
 type NavEntry = { label: string; href: string; permission: PlatformAdminPermission; icon: NavIconName };
 const NAV: Array<{ group: string; entries: NavEntry[] }> = [
   { group: "Overview", entries: [{ label: "Dashboard", href: "/", permission: "dashboard:view", icon: "dashboard" }] },
   { group: "Operations", entries: [
     { label: "Businesses", href: "/businesses", permission: "businesses:view", icon: "businesses" },
+    { label: "Notifications", href: "/notifications", permission: "platform_users:manage", icon: "notifications" },
     { label: "Employees", href: "/employees", permission: "employees:view", icon: "employees" },
     { label: "Devices", href: "/devices", permission: "devices:view", icon: "devices" },
     { label: "Synchronization", href: "/sync", permission: "sync:view", icon: "sync" },
@@ -35,6 +36,7 @@ const NAV: Array<{ group: string; entries: NavEntry[] }> = [
 ];
 
 const NAV_ICONS: Record<NavIconName, ReactNode> = {
+  notifications: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9M10 20a2 2 0 0 0 4 0"/></>,
   dashboard: <><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="5" rx="1.5"/><rect x="13" y="10" width="8" height="11" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/></>,
   businesses: <><path d="M3 21h18M5 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16"/><path d="M9 7h2M9 11h2M9 15h2M17 9h2v12"/></>,
   employees: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1zM16 5.2a3 3 0 0 1 0 5.6M18 14a5 5 0 0 1 3 4.6V20"/></>,

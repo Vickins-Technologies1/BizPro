@@ -41,12 +41,34 @@ type StoredPushRegistration = {
 
 const DEFAULT_CACHE: NotificationCache = { version: 1, entries: [] };
 let listenersInstalled = false;
+let lastHandledResponse: string | null = null;
 let registrationInFlight: Promise<PushRegistrationResult> | null = null;
 let activeRegistration: RegisterPushInput | null = null;
 
 type PushRegistrationResult =
   | { status: "registered"; token: string }
   | { status: "unavailable" | "not-requested" | "denied" | "error"; message: string };
+
+function hasNotificationPermission(permission: Awaited<ReturnType<typeof Notifications.getPermissionsAsync>>) {
+  // iOS provisional authorization permits quiet notification delivery.
+  return permission.status === "granted" || (Platform.OS === "ios" && permission.ios?.status === 3);
+}
+
+async function ensureAndroidChannel() {
+  if (Platform.OS !== "android") return;
+  await Notifications.setNotificationChannelAsync("biz-pro", {
+    name: "Dira OS",
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: "#2563EB"
+  });
+}
+
+export async function getNotificationPermissionState() {
+  if (Platform.OS === "web" || !Device.isDevice) return { available: false, granted: false, canAskAgain: false };
+  const permission = await Notifications.getPermissionsAsync();
+  return { available: true, granted: hasNotificationPermission(permission), canAskAgain: permission.canAskAgain !== false };
+}
 
 function configureNotificationHandler() {
   try {
@@ -186,7 +208,7 @@ export async function recordLocalNotification(input: {
   return notification;
 }
 
-export async function registerPushNotifications(input: RegisterPushInput) {
+export async function registerPushNotifications(input: RegisterPushInput): Promise<PushRegistrationResult> {
   if (registrationInFlight) {
     return registrationInFlight;
   }
@@ -211,28 +233,21 @@ async function registerPushNotificationsInternal(input: RegisterPushInput): Prom
     return { status: "unavailable" as const, message: "Push notifications require a physical device." };
   }
 
+  // Android requires a channel before the permission prompt on Android 13.
+  await ensureAndroidChannel();
   const permission = await Notifications.getPermissionsAsync();
   let finalPermission = permission;
-  if (permission.status !== "granted" && input.requestPermission) {
+  if (!hasNotificationPermission(permission) && permission.canAskAgain !== false && input.requestPermission) {
     finalPermission = await Notifications.requestPermissionsAsync();
   }
-  if (finalPermission.status !== "granted" && !input.requestPermission) {
+  if (!hasNotificationPermission(finalPermission) && !input.requestPermission) {
     return { status: "not-requested" as const, message: "Notification permission has not been requested." };
   }
-  if (finalPermission.status !== "granted") {
+  if (!hasNotificationPermission(finalPermission)) {
     return { status: "denied" as const, message: "Notifications are disabled. You can enable them in Settings." };
   }
 
   activeRegistration = input;
-
-  if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("biz-pro", {
-      name: "Dira OS",
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: "#2563EB"
-    });
-  }
 
   const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId ?? null;
   if (!projectId) {
@@ -272,6 +287,10 @@ export function configureNotificationListeners() {
   }
   listenersInstalled = true;
   configureNotificationHandler();
+  void Notifications.setNotificationCategoryAsync("dira-business", [
+    { identifier: "VIEW_DETAILS", buttonTitle: "View details", options: { opensAppToForeground: true } },
+    { identifier: "MARK_READ", buttonTitle: "Mark as read", options: { opensAppToForeground: false } }
+  ]).catch((error) => console.warn("[notifications] Could not configure notification actions", error));
 
   const receivedSubscription = safeAddListener(() => Notifications.addNotificationReceivedListener((notification) => {
     const content = notification.request.content;
@@ -297,45 +316,43 @@ export function configureNotificationListeners() {
     );
   }));
 
-  const responseSubscription = safeAddListener(() => Notifications.addNotificationResponseReceivedListener((response) => {
+  function handleResponse(response: Notifications.NotificationResponse) {
+    const key = `${response.notification.request.identifier}:${response.actionIdentifier}`;
+    if (key === lastHandledResponse) return;
+    lastHandledResponse = key;
     const data = (response.notification.request.content.data ?? {}) as Record<string, unknown>;
     const notificationId = data.notificationId ? String(data.notificationId) : null;
     if (notificationId) {
       void markNotificationRead(notificationId).catch(() => undefined);
     }
-    if (data.routeName) {
+    if (response.actionIdentifier !== "MARK_READ" && data.routeName) {
       navigateFromNotification(String(data.routeName), (data.routeParams as Record<string, unknown> | undefined) ?? null);
     }
-  }));
+    void Notifications.clearLastNotificationResponseAsync().catch((error) => {
+      console.warn("[notifications] Could not clear the last notification response", error);
+    });
+  }
 
-  const pushTokenSubscription = safeAddListener(() => Notifications.addPushTokenListener((token) => {
+  const responseSubscription = safeAddListener(() => Notifications.addNotificationResponseReceivedListener(handleResponse));
+
+  const pushTokenSubscription = safeAddListener(() => Notifications.addPushTokenListener(() => {
     const registration = activeRegistration;
-    if (!registration || !token.data) return;
-    void apiRegisterDevicePushToken({ ...registration, pushToken: token.data })
-      .then(() => secureStore.setPushRegistration(JSON.stringify({
-        businessId: registration.businessId,
-        userId: registration.userId,
-        deviceId: registration.deviceId,
-        pushToken: token.data
-      } satisfies StoredPushRegistration)))
+    if (!registration) return;
+    // The listener reports a native token. Refresh the Expo token used by the API.
+    void registerPushNotifications({ ...registration, requestPermission: false })
       .catch((error) => console.warn("[notifications] Push token refresh registration failed", error));
   }));
 
   void safeGetLastNotificationResponse().then((response) => {
     if (!response) return;
-    const data = (response.notification.request.content.data ?? {}) as Record<string, unknown>;
-    if (data.notificationId) {
-      void markNotificationRead(String(data.notificationId)).catch(() => undefined);
-    }
-    if (data.routeName) {
-      navigateFromNotification(String(data.routeName), (data.routeParams as Record<string, unknown> | undefined) ?? null);
-    }
+    handleResponse(response);
   });
 
   return () => {
     receivedSubscription.remove();
     responseSubscription.remove();
     pushTokenSubscription.remove();
+    activeRegistration = null;
     listenersInstalled = false;
   };
 }

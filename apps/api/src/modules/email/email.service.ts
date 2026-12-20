@@ -103,6 +103,11 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     return this.enabled && Boolean(this.transporter);
   }
 
+  async getOutboxStates(ids: string[]) {
+    const rows = await this.outboxModel.find({ _id: { $in: ids } }).select("state").lean();
+    return new Map(rows.map((row) => [String(row._id), row.state]));
+  }
+
   async getDeliveryHealth() {
     const counts = await this.outboxModel.aggregate([{ $group: { _id: "$state", count: { $sum: 1 } } }]);
     return {
@@ -164,7 +169,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const smtp = this.readSmtpSettings();
     try {
       const rendered = renderEmail(job.template, job.variables ?? {});
-      await this.transporter!.sendMail({
+      const receipt = await this.transporter!.sendMail({
         from: { name: smtp.fromName, address: smtp.fromAddress },
         ...(smtp.replyTo ? { replyTo: smtp.replyTo } : {}),
         to: job.to,
@@ -172,15 +177,18 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         html: rendered.html,
         text: rendered.text
       });
-      await this.outboxModel.updateOne({ _id: job._id, state: "processing" }, { $set: { state: "sent", sentAt: new Date(), lastError: null, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) }, $unset: { lockedAt: 1 } });
+      if (receipt.rejected?.length) throw Object.assign(new Error("SMTP recipient rejected"), { responseCode: 550, code: "RECIPIENT_REJECTED" });
+      const responseCode = Number(/^([245]\d{2})(?:\s|$)/.exec(receipt.response ?? "")?.[1] ?? 0);
+      await this.outboxModel.updateOne({ _id: job._id, state: "processing" }, { $set: { state: "sent", sentAt: new Date(), providerMessageId: receipt.messageId ?? null, smtpResponseCode: responseCode || null, lastError: null, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) }, $inc: { attempts: 1 }, $unset: { lockedAt: 1 } });
       this.logger.log(`Email delivery sent id="${String(job._id)}" template="${job.template}".`);
     } catch (error) {
       const attempts = Number(job.attempts ?? 0) + 1;
-      const exhausted = attempts > smtp.maxRetries;
+      const responseCode = Number((error as { responseCode?: number })?.responseCode ?? 0);
+      const exhausted = responseCode >= 500 || attempts > smtp.maxRetries;
       const delay = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(attempts, 12));
       await this.outboxModel.updateOne(
         { _id: job._id, state: "processing" },
-        { $set: { state: exhausted ? "failed" : "retrying", attempts, availableAt: new Date(Date.now() + delay), lastError: safeErrorCode(error) ?? "delivery_failed", ...(exhausted ? { expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) } : {}) }, $unset: { lockedAt: 1 } }
+        { $set: { state: exhausted ? "failed" : "retrying", attempts, availableAt: new Date(Date.now() + delay), smtpResponseCode: responseCode >= 400 && responseCode <= 599 ? responseCode : null, lastError: safeErrorCode(error) ?? "delivery_failed", ...(exhausted ? { expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) } : {}) }, $unset: { lockedAt: 1 } }
       );
       this.logger.warn(`Email delivery ${exhausted ? "failed" : "scheduled for retry"} id="${String(job._id)}" template="${job.template}" attempt=${attempts}${safeErrorCode(error) ? ` code="${safeErrorCode(error)}"` : ""}.`);
     }

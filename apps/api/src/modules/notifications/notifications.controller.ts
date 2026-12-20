@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards, UsePipes, ValidationPipe } from "@nestjs/common";
-import { IsIn, IsOptional, IsString } from "class-validator";
+import { IsIn, IsObject, IsOptional, IsString } from "class-validator";
 import { JwtAuthGuard } from "../../common/jwt-auth.guard";
 import { CurrentUser } from "../../common/current-user.decorator";
 import { NotificationsService } from "./notifications.service";
@@ -18,7 +18,9 @@ class CreateNotificationDto {
   @IsString() body!: string;
   @IsString() category!: string;
   @IsOptional() @IsString() routeName?: string;
+  @IsOptional() @IsObject() routeParams?: Record<string, unknown>;
 }
+class PreferencesDto { @IsObject() settings!: Record<string, unknown>; }
 
 @Controller("notifications")
 @UseGuards(JwtAuthGuard)
@@ -31,6 +33,11 @@ class CreateNotificationDto {
 )
 export class NotificationsController {
   constructor(private readonly notifications: NotificationsService) {}
+
+  @Get("preferences")
+  preferences(@CurrentUser() user: { businessId: string; sub: string }) { return this.notifications.getPreferences(user.businessId, user.sub); }
+  @Patch("preferences")
+  updatePreferences(@CurrentUser() user: { businessId: string; sub: string }, @Body() input: PreferencesDto) { return this.notifications.setPreferences(user.businessId, user.sub, input.settings); }
 
   @Get()
   list(@CurrentUser() user: { businessId: string; sub: string }) {
@@ -73,6 +80,8 @@ export class NotificationsController {
       title: dto.title,
       body: dto.body,
       category: dto.category,
+      routeName: dto.routeName ?? null,
+      routeParams: dto.routeParams ?? null,
       priority: "normal"
     });
   }
@@ -85,6 +94,11 @@ export class NotificationsController {
   @Patch(":id/read")
   markRead(@CurrentUser() user: { businessId: string; sub: string }, @Param("id") id: string) {
     return this.notifications.markRead(user.businessId, user.sub, id);
+  }
+
+  @Patch(":id/unread")
+  markUnread(@CurrentUser() user: { businessId: string; sub: string }, @Param("id") id: string) {
+    return this.notifications.markUnread(user.businessId, user.sub, id);
   }
 }
 

@@ -4,8 +4,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import { AppScrollView, Badge, EmptyState, ErrorState, GradientHeader, LoadingState, Pagination, PrimaryButton, Screen } from "@/components/Primitives";
 import { SearchField } from "@/components/DesignSystem";
-import { markAllNotificationsRead, listNotificationsPage, markNotificationRead } from "@/services/apiClient";
+import { markAllNotificationsRead, listNotificationsPage, markNotificationRead, markNotificationUnread } from "@/services/apiClient";
 import type { AppInboxNotification } from "@/services/notifications";
+import { navigateFromNotification } from "@/navigation/navigationRef";
 import { tokens } from "@/theme/tokens";
 
 export function NotificationsScreen() {
@@ -52,7 +53,7 @@ export function NotificationsScreen() {
       Alert.alert("Could not update notification", "Try again shortly.");
       return;
     }
-    if (notification.routeName) navigation.navigate(notification.routeName, notification.routeParams ?? undefined);
+    if (notification.routeName) navigateFromNotification(notification.routeName, notification.routeParams);
   }
 
   async function markAllAsRead() {
@@ -63,6 +64,16 @@ export function NotificationsScreen() {
       setUnreadCount(0);
     } catch (cause) {
       Alert.alert("Could not mark all as read", "Try again shortly.");
+    }
+  }
+
+  async function markAsUnread(notification: AppInboxNotification) {
+    try {
+      await markNotificationUnread(notification.id);
+      setNotifications((current) => current.map((entry) => entry.id === notification.id ? { ...entry, readAt: null } : entry));
+      setUnreadCount((count) => count + (notification.readAt ? 1 : 0));
+    } catch {
+      Alert.alert("Could not update notification", "Try again shortly.");
     }
   }
 
@@ -113,6 +124,7 @@ export function NotificationsScreen() {
                         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
                           <Text style={{ color: tokens.colors.textMuted, fontSize: 10 }}>{formatNotificationTime(notification.sentAt)}</Text>
                           {notification.routeName ? <Text style={{ color: tokens.colors.primaryStrong, fontSize: 11, fontWeight: "800" }}>Open details</Text> : null}
+                          {!isUnread ? <Pressable accessibilityRole="button" onPress={(event) => { event.stopPropagation(); void markAsUnread(notification); }}><Text style={{ color: tokens.colors.primaryStrong, fontSize: 11 }}>Mark unread</Text></Pressable> : null}
                         </View>
                       </View>
                     </View>

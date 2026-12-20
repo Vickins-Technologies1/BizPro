@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  distDir: process.env.DIRA_NEXT_BUILD_DIR || ".next",
   output: "standalone",
   experimental: {
     serverComponentsExternalPackages: ["@node-rs/argon2"]

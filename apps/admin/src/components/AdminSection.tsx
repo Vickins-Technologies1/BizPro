@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { FormEvent, useEffect, useState } from "react";
 import { PLATFORM_ADMIN_ROLE_LABELS, type PlatformAdminPermission, type PlatformAdminRole, hasPlatformAdminPermission } from "@vbo/shared";
+import { NotificationManagement } from "./NotificationManagement";
 import { EmployeeManagementPanel } from "./EmployeeManagementPanel";
 import { type AdminBusiness, type EmployeeRecord, type AuditLogRecord, type PermissionCatalog, getEmployeeCatalog, listBusinessAuditLogs, listBusinessEmployees } from "../lib/admin-api";
 
@@ -54,6 +55,7 @@ export function AdminSection({ section, businessId, role, range }: { section: st
   const root = section.split("/")[0] || "dashboard";
   if (root === "dashboard") return <Dashboard range={range}/>;
   if (root === "businesses") return businessId ? <BusinessDetail id={businessId} role={role}/> : <Businesses role={role}/>;
+  if (root === "notifications") return <NotificationManagement role={role}/>;
   if (root === "employees") return <Employees role={role}/>;
   if (root === "subscriptions") return <Subscriptions role={role}/>;
   if (root === "payments") return <Payments/>;

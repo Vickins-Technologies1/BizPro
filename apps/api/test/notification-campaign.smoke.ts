@@ -30,9 +30,9 @@ async function main() {
   const service: any = Object.create(CampaignService.prototype);
   const query = (value: unknown) => ({ lean: async () => value, select() { return this; }, sort() { return this; } });
   const updates: Array<{ filter: any; update: any }> = [];
-  const job = { _id: "delivery", campaignId: "campaign", businessId: "business", userId: "user", attempts: 1 };
+  const job = { _id: "delivery", campaignId: "campaign", businessId: "business", userId: "user", deviceId: "device", attempts: 1 };
   let claimed = false;
-  service.claim = async () => { if (claimed) return null; claimed = true; return job; };
+  service.pushDeliveries = { findOneAndUpdate: async () => { if (claimed) return null; claimed = true; return job; }, updateOne: async (filter: unknown, update: unknown) => { updates.push({ filter, update }); } };
   service.campaigns = { findById: () => query({ content: { title: "Update", body: "Hello", category: "business" } }) };
   service.devices = { findOne: () => query({ _id: "device", pushToken: "test-token" }) };
   service.preferences = { findOne: () => query(null) };
@@ -41,17 +41,17 @@ async function main() {
   const originalFetch = globalThis.fetch;
   try {
     globalThis.fetch = async () => new Response(JSON.stringify({ data: [{ status: "ok", id: "ticket" }] }), { status: 200 });
-    await service.processPush();
+    await service.processDevicePush();
     assert.ok(updates.some(({ update }) => update.$set.status === "receipt_pending" && update.$set.providerId === "ticket"));
     assert.equal(updates.some(({ update }) => update.$set.status === "provider_confirmed"), false);
     updates.length = 0;
-    service.deliveries.find = () => ({ limit: () => ({ lean: async () => [{ ...job, providerId: "ticket", acceptedAt: new Date() }] }) });
+    service.pushDeliveries.find = () => ({ limit: () => ({ lean: async () => [{ ...job, providerId: "ticket", acceptedAt: new Date() }] }) });
     globalThis.fetch = async () => new Response(JSON.stringify({ data: { ticket: { status: "ok" } } }), { status: 200 });
-    await service.pollReceipts();
+    await service.pollReceipts(service.pushDeliveries);
     assert.ok(updates.some(({ update }) => update.$set.status === "provider_confirmed"));
     updates.length = 0; claimed = false;
     globalThis.fetch = async () => new Response(JSON.stringify({ data: [{ status: "error", details: { error: "MessageRateExceeded" } }] }), { status: 200 });
-    await service.processPush();
+    await service.processDevicePush();
     assert.ok(updates.some(({ update }) => update.$set.status === "queued"));
   } finally { globalThis.fetch = originalFetch; }
   console.log("Notification campaign smoke checks passed.");

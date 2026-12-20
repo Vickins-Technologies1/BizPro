@@ -4,7 +4,7 @@ import { businessSchemas, opsSchemas, subscriptionSchemas } from "../schemas";
 import { PlatformAdminAuthGuard, PlatformAdminPermissionsGuard } from "../../common/platform-admin.guard";
 import { CampaignController } from "./campaign.controller";
 import { CampaignService } from "./campaign.service";
-import { CampaignDelivery, CampaignDeliverySchema, NotificationCampaign, NotificationCampaignSchema, NotificationRecipientGroup, NotificationRecipientGroupSchema } from "./campaign.schemas";
+import { CampaignDelivery, CampaignDeliverySchema, CampaignPushDelivery, CampaignPushDeliverySchema, NotificationCampaign, NotificationCampaignSchema, NotificationRecipientGroup, NotificationRecipientGroupSchema } from "./campaign.schemas";
 import { NotificationPreference, NotificationPreferenceSchema } from "./notification-state.schema";
 import { NotificationWorkerCheckpoint, NotificationWorkerCheckpointSchema } from "./payment-events.schema";
 
@@ -12,6 +12,7 @@ import { NotificationWorkerCheckpoint, NotificationWorkerCheckpointSchema } from
   imports: [MongooseModule.forFeature([...businessSchemas, ...opsSchemas, ...subscriptionSchemas,
     { name: NotificationCampaign.name, schema: NotificationCampaignSchema },
     { name: CampaignDelivery.name, schema: CampaignDeliverySchema },
+    { name: CampaignPushDelivery.name, schema: CampaignPushDeliverySchema },
     { name: NotificationRecipientGroup.name, schema: NotificationRecipientGroupSchema },
     { name: NotificationPreference.name, schema: NotificationPreferenceSchema },
     { name: NotificationWorkerCheckpoint.name, schema: NotificationWorkerCheckpointSchema }

@@ -3,7 +3,7 @@ import { InjectModel } from "@nestjs/mongoose";
 import { Model, Types } from "mongoose";
 import { Business, BusinessDocument, BusinessNotification, BusinessNotificationDocument, Device, DeviceDocument, Subscription, SubscriptionDocument, User, UserDocument } from "../schemas";
 import { EmailService } from "../email/email.service";
-import { CampaignDelivery, CampaignDeliveryDocument, NotificationCampaign, NotificationCampaignDocument, NotificationRecipientGroup } from "./campaign.schemas";
+import { CampaignDelivery, CampaignDeliveryDocument, CampaignPushDelivery, NotificationCampaign, NotificationCampaignDocument, NotificationRecipientGroup } from "./campaign.schemas";
 import { NotificationPreference, NotificationPreferenceDocument } from "./notification-state.schema";
 import { NotificationWorkerCheckpoint, NotificationWorkerCheckpointDocument } from "./payment-events.schema";
 
@@ -28,7 +28,8 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     @InjectModel(BusinessNotification.name) private readonly notifications: Model<BusinessNotificationDocument>,
     @InjectModel(NotificationPreference.name) private readonly preferences: Model<NotificationPreferenceDocument>,
     private readonly email: EmailService,
-    @InjectModel(NotificationWorkerCheckpoint.name) private readonly checkpoints: Model<NotificationWorkerCheckpointDocument>
+    @InjectModel(NotificationWorkerCheckpoint.name) private readonly checkpoints: Model<NotificationWorkerCheckpointDocument>,
+    @InjectModel(CampaignPushDelivery.name) private readonly pushDeliveries: Model<CampaignDeliveryDocument>
   ) {}
 
   onModuleInit() {
@@ -109,11 +110,18 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   async detail(id: string, page: number, limit: number) {
     const campaign = await this.campaigns.findById(id).lean();
     if (!campaign) throw new NotFoundException("Campaign not found");
-    const [items, total, counts] = await Promise.all([
+    const [items, total, counts, deviceCounts, deviceItems] = await Promise.all([
       this.deliveries.find({ campaignId: id }).select("userId businessId channel status errorCode attempts attemptHistory acceptedAt confirmedAt").sort({ _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
-      this.deliveries.countDocuments({ campaignId: id }), this.deliveryCounts(id)
+      this.deliveries.countDocuments({ campaignId: id }), this.deliveryCounts(id), this.deviceCounts(id),
+      this.pushDeliveries.find({ campaignId: id }).select("userId deviceId status providerId errorCode attempts attemptHistory").sort({ _id: 1 }).limit(100).lean()
     ]);
-    return { campaign, items, total, page, limit, counts };
+    return { campaign, items, total, page, limit, counts, deviceCounts, deviceItems };
+  }
+  private async deviceCounts(campaignId?: string) {
+    return this.pushDeliveries.aggregate([
+      ...(campaignId ? [{ $match: { campaignId } }] : []),
+      { $group: { _id: "$status", count: { $sum: 1 } } }
+    ]);
   }
   private async deliveryCounts(campaignId?: string) {
     return this.deliveries.aggregate<{ _id: { channel: string; status: string }; count: number }>([
@@ -122,10 +130,14 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     ]);
   }
   async dashboard() {
-    const [totalCampaigns, counts, recent, workers, errors] = await Promise.all([this.campaigns.countDocuments(), this.deliveryCounts(), this.campaigns.find().sort({ createdAt: -1 }).limit(10).lean(),
+    const [totalCampaigns, counts, recent, workers, errors, deviceCounts] = await Promise.all([this.campaigns.countDocuments(), this.deliveryCounts(), this.campaigns.find().sort({ createdAt: -1 }).limit(10).lean(),
       this.checkpoints.find().select("name lastRunAt lastError").lean(),
-      this.deliveries.aggregate([{ $match: { status: { $in: ["failed", "unknown"] } } }, { $group: { _id: "$errorCode", count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 10 } ])]);
-    return { totalCampaigns, counts, recent, workers, errors };
+      this.deliveries.aggregate([{ $match: { status: { $in: ["failed", "unknown"] } } }, { $group: { _id: "$errorCode", count: { $sum: 1 } } }, { $sort: { count: -1 } }, { $limit: 10 } ]), this.deviceCounts()]);
+    const deviceErrors = await this.pushDeliveries.aggregate([{ $match: { status: { $in: ["failed", "unknown"] } } }, { $group: { _id: "$errorCode", count: { $sum: 1 } } }]);
+    const errorCounts = new Map<string, number>();
+    for (const row of [...errors, ...deviceErrors]) errorCounts.set(String(row._id ?? "Unknown"), (errorCounts.get(String(row._id ?? "Unknown")) ?? 0) + row.count);
+    const combinedErrors = [...errorCounts].map(([_id, count]) => ({ _id, count })).sort((a, b) => b.count - a.count).slice(0, 10);
+    return { totalCampaigns, counts, recent, workers, errors: combinedErrors, deviceCounts };
   }
   async cancel(id: string) {
     const result = await this.campaigns.updateOne({ _id: id, status: "scheduled" }, { $set: { status: "cancelled", completedAt: new Date() } });
@@ -133,9 +145,11 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     return { cancelled: true };
   }
   async retry(id: string) {
+    const deviceRetries = await this.pushDeliveries.updateMany({ campaignId: id, status: "failed" }, { $set: { status: "queued", availableAt: new Date(), errorCode: null, attempts: 0 }, $unset: { leaseUntil: 1 } });
+    if (deviceRetries.modifiedCount) await this.deliveries.updateMany({ campaignId: id, channel: "push", status: { $in: ["failed", "unknown", "device_pending"] } }, { $set: { status: "device_pending", errorCode: null } });
     const result = await this.deliveries.updateMany({ campaignId: id, status: "failed" }, { $set: { status: "queued", availableAt: new Date(), errorCode: null, attempts: 0 }, $unset: { leaseUntil: 1 } });
-    if (result.modifiedCount) await this.campaigns.updateOne({ _id: id, status: { $ne: "cancelled" } }, { $set: { status: "processing" }, $unset: { completedAt: 1 } });
-    return { retried: result.modifiedCount };
+    if (result.modifiedCount || deviceRetries.modifiedCount) await this.campaigns.updateOne({ _id: id, status: { $ne: "cancelled" } }, { $set: { status: "processing" }, $unset: { completedAt: 1 } });
+    return { retried: result.modifiedCount + deviceRetries.modifiedCount };
   }
   async listGroups() { return this.groups.find().sort({ name: 1 }).lean(); }
   async createGroup(name: string, ids: unknown) {
@@ -148,12 +162,15 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      await this.deliveries.updateMany({ status: "processing", leaseUntil: { $lte: new Date() }, channel: "push" }, { $set: { status: "unknown", errorCode: "WorkerInterrupted", leaseUntil: null } });
+      await this.deliveries.updateMany({ status: "processing", leaseUntil: { $lte: new Date() }, channel: "push" }, { $set: { status: "queued", leaseUntil: null } });
+      await this.pushDeliveries.updateMany({ status: "processing", leaseUntil: { $lte: new Date() } }, { $set: { status: "unknown", errorCode: "WorkerInterrupted", leaseUntil: null } });
       await this.deliveries.updateMany({ status: "processing", leaseUntil: { $lte: new Date() }, channel: "email" }, { $set: { status: "queued", leaseUntil: null } });
       await this.expandNext();
       await this.processPush();
       await this.processEmail();
       await this.pollReceipts();
+      await this.pollReceipts(this.pushDeliveries);
+      await this.syncPushRecipients();
       await this.finishCampaigns();
       await this.checkpoints.updateOne({ name: "campaign-delivery" }, { $set: { lastRunAt: new Date(), lastError: null }, $setOnInsert: { cursorAt: new Date(), cursorId: "" } }, { upsert: true });
     } catch (error) {
@@ -188,9 +205,9 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     return this.deliveries.findOneAndUpdate({ channel, status: "queued", availableAt: { $lte: new Date() } },
       { $set: { status: "processing", leaseUntil: new Date(Date.now() + LEASE_MS) }, $inc: { attempts: 1 } }, { sort: { availableAt: 1 }, new: true });
   }
-  private async failure(job: CampaignDeliveryDocument, code: string, transient: boolean) {
+  private async failure(job: CampaignDeliveryDocument, code: string, transient: boolean, store = this.deliveries) {
     const retry = transient && job.attempts < 5;
-    await this.deliveries.updateOne({ _id: job._id }, { $set: { status: retry ? "queued" : "failed", errorCode: code, availableAt: new Date(Date.now() + Math.min(3600000, 1000 * 2 ** job.attempts)), leaseUntil: null }, $push: { attemptHistory: { at: new Date(), outcome: retry ? "retry_scheduled" : "failed", code } } });
+    await store.updateOne({ _id: job._id }, { $set: { status: retry ? "queued" : "failed", errorCode: code, availableAt: new Date(Date.now() + Math.min(3600000, 1000 * 2 ** job.attempts)), leaseUntil: null }, $push: { attemptHistory: { at: new Date(), outcome: retry ? "retry_scheduled" : "failed", code } } });
   }
   private async optedOut(job: CampaignDeliveryDocument, category: unknown) {
     const row = await this.preferences.findOne({ businessId: job.businessId, userId: job.userId }).lean();
@@ -198,17 +215,46 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     return row?.settings?.[job.channel] === false || row?.settings?.[key] === false;
   }
   private async processPush() {
+    for (let i = 0; i < 100; i++) {
+      const parent = await this.claim("push");
+      if (!parent) break;
+      const devices = await this.devices.find({ businessId: parent.businessId, userId: parent.userId, deletedAt: null, pushTokenInvalidAt: null, pushToken: { $nin: [null, ""] } }).sort({ lastSeenAt: -1 }).lean();
+      const seen = new Set<string>();
+      const eligible = devices.filter((device) => { if (!device.pushToken || seen.has(device.pushToken)) return false; seen.add(device.pushToken); return true; });
+      if (!eligible.length) { await this.failure(parent, "NoPushToken", false); continue; }
+      await this.pushDeliveries.bulkWrite(eligible.map((device) => ({ updateOne: { filter: { campaignId: parent.campaignId, userId: parent.userId, deviceId: String(device._id) }, update: { $setOnInsert: { businessId: parent.businessId, channel: "push", status: "queued", availableAt: new Date() } }, upsert: true } })));
+      await this.deliveries.updateOne({ _id: parent._id, status: "processing" }, { $set: { status: "device_pending", leaseUntil: null } });
+    }
+    await this.processDevicePush();
+    await this.syncPushRecipients();
+  }
+
+  private async syncPushRecipients() {
+    const parents = await this.deliveries.find({ channel: "push", status: "device_pending" }).sort({ updatedAt: 1 }).limit(250).lean();
+    for (const parent of parents) {
+      const children = await this.pushDeliveries.find({ campaignId: parent.campaignId, userId: parent.userId }).select("status errorCode attempts").lean();
+      if (!children.length) continue;
+      const pending = children.some((child) => ["queued", "processing", "receipt_pending"].includes(child.status));
+      const failed = children.find((child) => child.status === "failed" || child.status === "unknown");
+      const confirmed = children.some((child) => child.status === "provider_confirmed");
+      const skipped = children.every((child) => child.status === "skipped");
+      const status = pending ? "device_pending" : failed ? failed.status : confirmed ? "provider_confirmed" : skipped ? "skipped" : "unknown";
+      await this.deliveries.updateOne({ _id: parent._id, status: "device_pending" }, { $set: { status, errorCode: failed?.errorCode ?? null, attempts: Math.max(...children.map((child) => child.attempts ?? 0)), ...(status === "provider_confirmed" ? { confirmedAt: new Date() } : {}) } });
+    }
+  }
+
+  private async processDevicePush() {
     const batch: Array<{ job: CampaignDeliveryDocument; message: Record<string, unknown> }> = [];
     for (let i = 0; i < 100; i++) {
-      const job = await this.claim("push");
+      const job = await this.pushDeliveries.findOneAndUpdate({ status: "queued", availableAt: { $lte: new Date() } }, { $set: { status: "processing", leaseUntil: new Date(Date.now() + LEASE_MS) }, $inc: { attempts: 1 } }, { sort: { availableAt: 1 }, new: true });
       if (!job) break;
       const [campaign, device] = await Promise.all([
         this.campaigns.findById(job.campaignId).lean(),
-        this.devices.findOne({ businessId: job.businessId, userId: job.userId, deletedAt: null, pushToken: { $nin: [null, ""] } }).sort({ lastSeenAt: -1 }).lean()
+        this.devices.findOne({ _id: job.deviceId, businessId: job.businessId, userId: job.userId, deletedAt: null, pushTokenInvalidAt: null, pushToken: { $nin: [null, ""] } }).lean()
       ]);
-      if (!campaign || !device?.pushToken) { await this.failure(job, "NoPushToken", false); continue; }
-      if (await this.optedOut(job, campaign.content.category)) { await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "skipped", errorCode: "PreferenceDisabled", leaseUntil: null } }); continue; }
-      await this.deliveries.updateOne({ _id: job._id }, { $set: { deviceId: String(device._id) } });
+      if (!campaign || !device?.pushToken) { await this.failure(job, "NoPushToken", false, this.pushDeliveries); continue; }
+      if (await this.optedOut(job, campaign.content.category)) { await this.pushDeliveries.updateOne({ _id: job._id }, { $set: { status: "skipped", errorCode: "PreferenceDisabled", leaseUntil: null } }); continue; }
+      await this.pushDeliveries.updateOne({ _id: job._id }, { $set: { deviceId: String(device._id) } });
       job.deviceId = String(device._id);
       const content = campaign.content;
       const notification = content.existingNotificationId ? { _id: content.existingNotificationId } : await this.notifications.findOneAndUpdate({ businessId: job.businessId, dedupeKey: `campaign:${job.campaignId}:${job.userId}` },
@@ -218,21 +264,21 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
     if (!batch.length) return;
     try {
       const response = await fetch("https://exp.host/--/api/v2/push/send", { method: "POST", headers: { "Content-Type": "application/json", ...(process.env.EXPO_PUSH_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_PUSH_ACCESS_TOKEN}` } : {}) }, body: JSON.stringify(batch.map((entry) => entry.message)), signal: AbortSignal.timeout(15000) });
-      if (!response.ok) { for (const { job } of batch) await this.failure(job, `HTTP_${response.status}`, response.status === 429 || response.status >= 500); return; }
+      if (!response.ok) { for (const { job } of batch) await this.failure(job, `HTTP_${response.status}`, response.status === 429 || response.status >= 500, this.pushDeliveries); return; }
       const body = await response.json() as { data?: Array<{ status: string; id?: string; details?: { error?: string } }> };
       for (let index = 0; index < batch.length; index++) {
         const job = batch[index]!.job;
         const ticket = body.data?.[index];
-        if (ticket?.status === "ok" && ticket.id) await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "receipt_pending", providerId: ticket.id, acceptedAt: new Date(), availableAt: new Date(Date.now() + 60000), leaseUntil: null }, $push: { attemptHistory: { at: new Date(), outcome: "expo_accepted" } } });
+        if (ticket?.status === "ok" && ticket.id) await this.pushDeliveries.updateOne({ _id: job._id }, { $set: { status: "receipt_pending", providerId: ticket.id, acceptedAt: new Date(), availableAt: new Date(Date.now() + 60000), leaseUntil: null }, $push: { attemptHistory: { at: new Date(), outcome: "expo_accepted" } } });
         else {
           const code = ticket?.details?.error ?? "InvalidTicket";
-          if (code === "DeviceNotRegistered" && job.deviceId) await this.devices.updateOne({ _id: job.deviceId, businessId: job.businessId, userId: job.userId }, { $set: { pushToken: null } });
-          await this.failure(job, code, code === "MessageRateExceeded");
+          if (code === "DeviceNotRegistered" && job.deviceId) await this.devices.updateOne({ _id: job.deviceId, businessId: job.businessId, userId: job.userId }, { $set: { pushTokenInvalidAt: new Date() } });
+          await this.failure(job, code, code === "MessageRateExceeded", this.pushDeliveries);
         }
       }
     } catch {
       // A timeout can occur after provider acceptance. Do not automatically resend an uncertain submission.
-      for (const { job } of batch) await this.deliveries.updateOne({ _id: job._id, status: "processing" }, { $set: { status: "unknown", errorCode: "SubmissionUncertain", leaseUntil: null } });
+      for (const { job } of batch) await this.pushDeliveries.updateOne({ _id: job._id, status: "processing" }, { $set: { status: "unknown", errorCode: "SubmissionUncertain", leaseUntil: null } });
     }
   }
 
@@ -249,15 +295,18 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "email_pending", providerId: result.id, availableAt: new Date(Date.now() + 15000), leaseUntil: null } });
       } catch { await this.failure(job, "EmailQueueFailed", true); }
     }
-    const pending = await this.deliveries.find({ status: "email_pending", availableAt: { $lte: new Date() } }).limit(100).lean();
+    const pending = await this.deliveries.find({ status: { $in: ["email_pending", "provider_accepted", "provider_delivered"] }, availableAt: { $lte: new Date() } }).sort({ availableAt: 1 }).limit(100).lean();
     const states = await this.email.getOutboxStates(pending.map((job) => job.providerId!).filter(Boolean));
     for (const job of pending) {
-      const state = states.get(job.providerId ?? "");
-      await this.deliveries.updateOne({ _id: job._id }, { $set: { status: state === "sent" ? "provider_accepted" : state === "failed" || !state ? "failed" : "email_pending", errorCode: state === "failed" ? "EmailDeliveryFailed" : null, availableAt: new Date(Date.now() + 15000) } });
+      const row = states.get(job.providerId ?? "");
+      const outcome = row?.outcome;
+      const failed = outcome === "bounced" || outcome === "rejected" || outcome === "complaint" || row?.state === "failed" || !row;
+      const status = failed ? "failed" : outcome === "delivered" ? "provider_delivered" : row?.state === "sent" ? "provider_accepted" : "email_pending";
+      await this.deliveries.updateOne({ _id: job._id }, { $set: { status, errorCode: failed ? (outcome ?? "EmailDeliveryFailed") : null, availableAt: new Date(Date.now() + (["provider_accepted", "provider_delivered"].includes(status) ? 3600000 : 15000)) } });
     }
   }
-  private async pollReceipts() {
-    const jobs = await this.deliveries.find({ status: "receipt_pending", availableAt: { $lte: new Date() } }).limit(100).lean();
+  private async pollReceipts(store = this.deliveries) {
+    const jobs = await store.find({ status: "receipt_pending", availableAt: { $lte: new Date() } }).limit(100).lean();
     if (!jobs.length) return;
     try {
       const response = await fetch("https://exp.host/--/api/v2/push/getReceipts", { method: "POST", headers: { "Content-Type": "application/json", ...(process.env.EXPO_PUSH_ACCESS_TOKEN ? { Authorization: `Bearer ${process.env.EXPO_PUSH_ACCESS_TOKEN}` } : {}) }, body: JSON.stringify({ ids: jobs.map((job) => job.providerId) }), signal: AbortSignal.timeout(15000) });
@@ -267,15 +316,15 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
         const receipt = body.data?.[job.providerId ?? ""];
         if (!receipt) {
           const expired = Date.now() - new Date(job.acceptedAt ?? 0).getTime() > 24 * 3600000;
-          await this.deliveries.updateOne({ _id: job._id }, { $set: { status: expired ? "unknown" : "receipt_pending", errorCode: expired ? "ReceiptExpired" : null, availableAt: new Date(Date.now() + 60000) } });
+          await store.updateOne({ _id: job._id, status: "receipt_pending", providerId: job.providerId }, { $set: { status: expired ? "unknown" : "receipt_pending", errorCode: expired ? "ReceiptExpired" : null, availableAt: new Date(Date.now() + 60000) } });
         } else if (receipt.status === "ok") {
-          await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "provider_confirmed", confirmedAt: new Date() }, $push: { attemptHistory: { at: new Date(), outcome: "provider_confirmed" } } });
+          await store.updateOne({ _id: job._id, status: "receipt_pending", providerId: job.providerId }, { $set: { status: "provider_confirmed", confirmedAt: new Date() }, $push: { attemptHistory: { at: new Date(), outcome: "provider_confirmed" } } });
         } else {
           const code = receipt.details?.error ?? "ReceiptError";
-          if (code === "DeviceNotRegistered" && job.deviceId) await this.devices.updateOne({ _id: job.deviceId, businessId: job.businessId, userId: job.userId, pushTokenUpdatedAt: { $lte: job.acceptedAt ?? new Date() } }, { $set: { pushToken: null } });
+          if (code === "DeviceNotRegistered" && job.deviceId) await this.devices.updateOne({ _id: job.deviceId, businessId: job.businessId, userId: job.userId, $or: [{ pushTokenUpdatedAt: null }, { pushTokenUpdatedAt: { $lte: job.acceptedAt ?? new Date() } }] }, { $set: { pushTokenInvalidAt: new Date() } });
           if (code === "MessageRateExceeded" && job.attempts < 5) {
-            await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "queued", errorCode: code, providerId: null, availableAt: new Date(Date.now() + 1000 * 2 ** job.attempts) } });
-          } else await this.deliveries.updateOne({ _id: job._id }, { $set: { status: "failed", errorCode: code } });
+            await store.updateOne({ _id: job._id, status: "receipt_pending", providerId: job.providerId }, { $set: { status: "queued", errorCode: code, providerId: null, availableAt: new Date(Date.now() + 1000 * 2 ** job.attempts) } });
+          } else await store.updateOne({ _id: job._id, status: "receipt_pending", providerId: job.providerId }, { $set: { status: "failed", errorCode: code } });
         }
       }
     } catch (error) { this.logger.warn(`Receipt polling failed: ${error instanceof Error ? error.message : String(error)}`); }
@@ -283,7 +332,7 @@ export class CampaignService implements OnModuleInit, OnModuleDestroy {
   private async finishCampaigns() {
     const active = await this.campaigns.find({ status: "processing", expansionComplete: true }).select("_id").limit(100).lean();
     for (const campaign of active) {
-      const pending = await this.deliveries.countDocuments({ campaignId: String(campaign._id), status: { $in: ["queued", "processing", "receipt_pending", "email_pending"] } });
+      const pending = await this.deliveries.countDocuments({ campaignId: String(campaign._id), status: { $in: ["queued", "processing", "receipt_pending", "email_pending", "device_pending"] } });
       if (!pending) {
         const errors = await this.deliveries.countDocuments({ campaignId: String(campaign._id), status: { $in: ["failed", "unknown"] } });
         await this.campaigns.updateOne({ _id: campaign._id, status: "processing" }, { $set: { status: errors ? "completed_with_errors" : "completed", completedAt: new Date() } });

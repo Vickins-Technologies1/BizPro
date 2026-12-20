@@ -101,6 +101,7 @@ export class NotificationsService {
           userId: input.userId,
           pushToken: input.pushToken,
           pushTokenUpdatedAt: now,
+          pushTokenInvalidAt: null,
           lastSeenAt: now,
           trusted: true,
           deletedAt: null
@@ -290,6 +291,7 @@ export class NotificationsService {
         businessId: notification.businessId,
         deletedAt: null,
         pushToken: { $ne: null },
+        pushTokenInvalidAt: null,
         ...(notification.audienceUserId ? { userId: notification.audienceUserId } : {})
       })
       .lean();

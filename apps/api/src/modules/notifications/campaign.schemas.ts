@@ -42,6 +42,14 @@ export const CampaignDeliverySchema = SchemaFactory.createForClass(CampaignDeliv
 CampaignDeliverySchema.index({ campaignId: 1, userId: 1, channel: 1 }, { unique: true });
 CampaignDeliverySchema.index({ status: 1, availableAt: 1 });
 
+// Device attempts live separately so existing user-level campaign indexes remain valid.
+export class CampaignPushDelivery extends CampaignDelivery {}
+export const CampaignPushDeliverySchema = CampaignDeliverySchema.clone();
+CampaignPushDeliverySchema.clearIndexes();
+CampaignPushDeliverySchema.set("collection", "notification_campaign_push_deliveries");
+CampaignPushDeliverySchema.index({ campaignId: 1, userId: 1, deviceId: 1 }, { unique: true });
+CampaignPushDeliverySchema.index({ status: 1, availableAt: 1 });
+
 @Schema({ timestamps: true, collection: "notification_recipient_groups" })
 export class NotificationRecipientGroup {
   @Prop({ required: true }) name!: string;

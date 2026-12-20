@@ -194,6 +194,9 @@ export class User {
   @Prop({ type: String })
   phone?: string | null;
 
+  @Prop({ type: String, default: null })
+  email?: string | null;
+
   @Prop({ type: String, select: false })
   phoneLocal?: string | null;
 
@@ -258,6 +261,9 @@ export class Device {
 
   @Prop({ type: Date, default: null })
   pushTokenUpdatedAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  pushTokenInvalidAt?: Date | null;
 
   @Prop({ default: false })
   trusted!: boolean;
@@ -425,6 +431,9 @@ export class Product {
   @Prop({ required: true, default: 5 })
   lowStockThreshold!: number;
 
+  @Prop({ default: false })
+  lowStockAlertActive!: boolean;
+
   @Prop({ default: true })
   isActive!: boolean;
 
@@ -433,6 +442,11 @@ export class Product {
 }
 export type ProductDocument = HydratedDocument<Product>;
 export const ProductSchema = SchemaFactory.createForClass(Product);
+ProductSchema.pre("save", function () {
+  if (this.isModified("stockOnHand") || this.isModified("lowStockThreshold")) {
+    if (Number(this.stockOnHand) > Number(this.lowStockThreshold)) this.lowStockAlertActive = false;
+  }
+});
 ProductSchema.index({ businessId: 1, branchId: 1, sku: 1 }, { sparse: true });
 ProductSchema.index({ businessId: 1, visibility: 1, isActive: 1, createdAt: -1 });
 ProductSchema.index({ businessId: 1, categoryId: 1, brandId: 1, branchId: 1 });

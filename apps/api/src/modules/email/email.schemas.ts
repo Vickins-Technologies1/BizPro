@@ -3,6 +3,14 @@ import { HydratedDocument } from "mongoose";
 
 export type EmailTemplate = "welcome" | "password_reset" | "security_alert" | "invitation" | "receipt" | "invoice" | "payment" | "subscription" | "report" | "admin_notice" | "campaign";
 export type EmailDeliveryState = "pending" | "processing" | "retrying" | "sent" | "failed";
+export type EmailDeliveryOutcome = "delivered" | "bounced" | "rejected" | "complaint";
+export type EmailDeliveryEvent = {
+  provider: string;
+  eventId: string;
+  messageId: string;
+  outcome: EmailDeliveryOutcome;
+  occurredAt: Date;
+};
 
 @Schema({ timestamps: true, collection: "email_outbox" })
 export class EmailOutbox {
@@ -16,6 +24,10 @@ export class EmailOutbox {
   @Prop({ type: Date, default: Date.now, index: true }) availableAt!: Date;
   @Prop({ type: Date, default: null }) sentAt?: Date | null;
   @Prop({ type: String, default: null }) providerMessageId?: string | null;
+  @Prop({ type: String, default: "smtp" }) providerName?: string;
+  @Prop({ type: String, default: null }) deliveryOutcome?: EmailDeliveryOutcome | null;
+  @Prop({ type: Date, default: null }) deliveryOutcomeAt?: Date | null;
+  @Prop({ type: [String], default: [] }) deliveryEventIds?: string[];
   @Prop({ type: Number, default: null }) smtpResponseCode?: number | null;
   @Prop({ type: Date, default: null, index: true }) lockedAt?: Date | null;
   @Prop({ type: String, default: null }) lastError?: string | null;

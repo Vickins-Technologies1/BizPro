@@ -3,7 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { InjectModel } from "@nestjs/mongoose";
 import { Model } from "mongoose";
 import nodemailer, { Transporter } from "nodemailer";
-import { EmailOutbox, EmailOutboxDocument, EmailTemplate } from "./email.schemas";
+import { EmailDeliveryEvent, EmailOutbox, EmailOutboxDocument, EmailTemplate } from "./email.schemas";
 import { normalizeEmailAddress, renderEmail } from "./email-templates";
 
 export type EnqueueEmailInput = {
@@ -12,6 +12,7 @@ export type EnqueueEmailInput = {
   variables?: Record<string, unknown>;
   idempotencyKey: string;
   businessId?: string | null;
+  providerName?: string;
 };
 
 @Injectable()
@@ -83,6 +84,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         variables: input.variables ?? {},
         idempotencyKey,
         businessId: input.businessId ?? null,
+        providerName: input.providerName ?? this.config.get<string>("MAIL_PROVIDER") ?? "smtp",
         state: "pending",
         attempts: 0,
         availableAt: new Date(),
@@ -104,8 +106,23 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getOutboxStates(ids: string[]) {
-    const rows = await this.outboxModel.find({ _id: { $in: ids } }).select("state").lean();
-    return new Map(rows.map((row) => [String(row._id), row.state]));
+    const rows = await this.outboxModel.find({ _id: { $in: ids } }).select("state deliveryOutcome").lean();
+    return new Map(rows.map((row) => [String(row._id), { state: row.state, outcome: row.deliveryOutcome }]));
+  }
+
+  // Internal adapter boundary for events already verified by the provider integration.
+  async recordDeliveryEvent(event: EmailDeliveryEvent) {
+    if (!event.provider || !event.eventId || !event.messageId || !Number.isFinite(event.occurredAt.getTime()) ||
+      !["delivered", "bounced", "rejected", "complaint"].includes(event.outcome)) throw new Error("Invalid email delivery event.");
+    const result = await this.outboxModel.updateOne(
+      { providerName: event.provider, providerMessageId: event.messageId, deliveryEventIds: { $ne: event.eventId } },
+      [{ $set: {
+        deliveryEventIds: { $concatArrays: [{ $ifNull: ["$deliveryEventIds", []] }, { $literal: [event.eventId] }] },
+        deliveryOutcome: { $cond: [{ $or: [{ $eq: ["$deliveryOutcomeAt", null] }, { $lte: ["$deliveryOutcomeAt", event.occurredAt] }] }, { $literal: event.outcome }, "$deliveryOutcome"] },
+        deliveryOutcomeAt: { $cond: [{ $or: [{ $eq: ["$deliveryOutcomeAt", null] }, { $lte: ["$deliveryOutcomeAt", event.occurredAt] }] }, event.occurredAt, "$deliveryOutcomeAt"] }
+      } }]
+    );
+    return { matched: result.matchedCount > 0 };
   }
 
   async getDeliveryHealth() {

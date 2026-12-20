@@ -7,9 +7,10 @@ type Audience = { type: string; ids?: string[]; value?: string };
 type Content = { title: string; body: string; category: string; routeName: string; routeParams: Record<string, unknown>; imageUrl: string; actionsEnabled: boolean; subject: string; emailBody: string; plainText: string; ctaUrl: string; ctaLabel: string };
 type Campaign = { _id: string; name: string; content: Content; audience: Audience; channels: string[]; scheduledAt: string; status: string; createdAt: string };
 type Count = { _id: { channel: string; status: string }; count: number };
-type Dashboard = { totalCampaigns: number; counts: Count[]; recent: Campaign[]; workers: Array<{ name: string; lastRunAt?: string; lastError?: string }>; errors: Array<{ _id: string | null; count: number }> };
+type DeviceCount = { _id: string; count: number };
+type Dashboard = { totalCampaigns: number; counts: Count[]; deviceCounts: DeviceCount[]; recent: Campaign[]; workers: Array<{ name: string; lastRunAt?: string; lastError?: string }>; errors: Array<{ _id: string | null; count: number }> };
 type Page = { items: Campaign[]; total: number; limit: number; page: number };
-type Detail = { campaign: Campaign; items: Array<{ userId: string; channel: string; status: string; errorCode?: string; attempts: number; attemptHistory?: Array<{ at: string; outcome: string; code?: string }> }>; total: number; counts: Count[] };
+type Detail = { campaign: Campaign; items: Array<{ userId: string; channel: string; status: string; errorCode?: string; attempts: number; attemptHistory?: Array<{ at: string; outcome: string; code?: string }> }>; total: number; counts: Count[]; deviceCounts: DeviceCount[]; deviceItems: Array<{ userId: string; deviceId: string; status: string; providerId?: string; errorCode?: string }> };
 type Group = { _id: string; name: string };
 const base = "/api-proxy/platform-admin/notification-campaigns";
 const emptyContent: Content = { title: "", body: "", category: "general", routeName: "", routeParams: {}, imageUrl: "", actionsEnabled: true, subject: "", emailBody: "", plainText: "", ctaUrl: "", ctaLabel: "" };
@@ -110,19 +111,20 @@ export function NotificationManagement({ role }: { role: PlatformAdminRole }) {
   const update = (key: keyof Content, value: string) => setContent((current) => ({ ...current, [key]: value }));
   const field = (label: string, key: keyof Content, multiline = false) => <label>{label}{multiline ? <textarea value={String(content[key])} onChange={(e) => update(key, e.target.value)}/> : <input value={String(content[key])} onChange={(e) => update(key, e.target.value)}/>}</label>;
   const counts = dashboard?.counts ?? [];
-  const rate = (channel: string) => { const total = sum(counts, channel); return total ? `${Math.round(sum(counts, channel, ["provider_confirmed", "provider_accepted"]) / total * 100)}%` : "—"; };
+  const rate = (channel: string) => { const total = sum(counts, channel); return total ? `${Math.round(sum(counts, channel, ["provider_confirmed", "provider_accepted", "provider_delivered"]) / total * 100)}%` : "—"; };
   return <>
     <div className="page-heading"><div><div className="eyebrow">DIRA OS · PLATFORM OPERATIONS</div><h1>Notifications</h1><p>Manage push and email campaigns and inspect provider outcomes.</p></div>{canManage && <button className="primary-button" onClick={() => openComposer()}>Compose campaign</button>}</div>
     {error && <div className="inline-alert danger" role="alert">{error}</div>}{notice && <div className="inline-alert" role="status">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
     {!dashboard ? <div className="skeleton-grid"><i/><i/><i/></div> : <div className="metric-grid">{[
       ["Campaigns", dashboard.totalCampaigns], ["Push recipients", sum(counts, "push")], ["Email recipients", sum(counts, "email")],
       ["Push provider confirmed", sum(counts, "push", ["provider_confirmed"])], ["Email provider accepted", sum(counts, "email", ["provider_accepted"])],
-      ["Failed", sum(counts, undefined, ["failed"])], ["Pending", sum(counts, undefined, ["queued", "processing", "receipt_pending", "email_pending"])],
+      ["Failed", sum(counts, undefined, ["failed"])], ["Pending", sum(counts, undefined, ["queued", "processing", "receipt_pending", "email_pending", "device_pending"])],
       ["Push confirmation rate", rate("push")], ["Email acceptance rate", rate("email")]
     ].map(([label, value]) => <div className="metric-card blue" key={String(label)}><span>{label}</span><strong>{value}</strong></div>)}</div>}
     <p className="muted-small">Provider confirmation does not establish delivery to a device or inbox. Unknown outcomes are excluded from success rates.</p>
     {dashboard && <section className="panel"><h2>Worker health</h2>
       {dashboard.workers.length ? dashboard.workers.map((worker) => <div className="distribution-row" key={worker.name}><span>{worker.name}</span><span>{worker.lastRunAt ? formatDate(worker.lastRunAt) : "No successful run recorded"}{worker.lastError ? ` · ${worker.lastError}` : ""}</span></div>) : <p>No worker heartbeat recorded yet.</p>}
+      <h2>Push device deliveries</h2>{dashboard.deviceCounts.map((entry) => <div className="distribution-row" key={entry._id}><span>{entry._id}</span><span>{entry.count}</span></div>)}
       <h2>Delivery errors</h2>{dashboard.errors.length ? dashboard.errors.map((entry) => <div className="distribution-row" key={entry._id ?? "unknown"}><span>{entry._id ?? "Unknown"}</span><span>{entry.count}</span></div>) : <p>No failed or unknown deliveries recorded.</p>}
     </section>}
     {composing && <section className="panel notification-composer"><div className="panel-heading"><h2>Compose campaign</h2><button className="secondary-button" onClick={() => setComposing(false)}>Close</button></div>
@@ -139,6 +141,7 @@ export function NotificationManagement({ role }: { role: PlatformAdminRole }) {
       </form></section>}
     {detail && <section className="panel"><div className="panel-heading"><h2>{detail.campaign.name}</h2><button className="secondary-button" onClick={() => setDetail(null)}>Close</button></div>
       <p>{detail.campaign.status} · {formatDate(detail.campaign.scheduledAt)}</p><div className="table-scroll"><table><thead><tr><th>User</th><th>Channel</th><th>Outcome</th><th>Attempts</th><th>Error</th></tr></thead><tbody>{detail.items.map((item, i) => <tr key={i}><td>{item.userId}</td><td>{item.channel}</td><td>{item.status}</td><td>{item.attempts}{item.attemptHistory?.map((attempt, index) => <small key={index} style={{ display: "block" }}>{formatDate(attempt.at)} · {attempt.outcome}{attempt.code ? ` · ${attempt.code}` : ""}</small>)}</td><td>{item.errorCode || "—"}</td></tr>)}</tbody></table></div>
+      {detail.deviceCounts.length > 0 && <><h3>Device deliveries</h3><p>{detail.deviceCounts.map((row) => `${row._id}: ${row.count}`).join(" · ")}</p><div className="table-scroll"><table><thead><tr><th>User</th><th>Device</th><th>Outcome</th><th>Ticket</th><th>Error</th></tr></thead><tbody>{detail.deviceItems.map((row) => <tr key={`${row.userId}:${row.deviceId}`}><td>{row.userId}</td><td>{row.deviceId}</td><td>{row.status}</td><td>{row.providerId || "—"}</td><td>{row.errorCode || "—"}</td></tr>)}</tbody></table></div><small>Showing up to 100 device deliveries.</small></>}
       <div className="toolbar"><button disabled={detailPage <= 1} onClick={() => void showDetail(detail.campaign._id, detailPage - 1)}>Previous</button><span>Page {detailPage}</span><button disabled={detailPage * 20 >= detail.total} onClick={() => void showDetail(detail.campaign._id, detailPage + 1)}>Next</button></div></section>}
     {canManage && <><section className="panel"><div className="panel-heading"><h2>Campaign history</h2><button className="secondary-button" onClick={refresh}>Refresh</button></div>
       <div className="toolbar"><input placeholder="Search campaigns" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }}/><select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option>{["scheduled", "processing", "completed", "completed_with_errors", "failed", "cancelled"].map((value) => <option key={value}>{value}</option>)}</select></div>

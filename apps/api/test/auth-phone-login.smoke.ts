@@ -65,6 +65,33 @@ async function main() {
   };
   const service = configure(makeService(userModel));
 
+  const normalizedBusiness = (service as any).normalizeBusiness({
+    _id: "business-1",
+    externalId: "business-public-1",
+    name: "Test Business",
+    slug: "test-business",
+    industryKey: "retail",
+    businessType: "retail_shop",
+    currency: "KES",
+    planTier: "command",
+    billingStatus: "trial",
+    taxSettings: {
+      taxPin: "private-tax-pin",
+      vatRegistrationNumber: "private-vat-number",
+      defaultTaxCategory: "vat",
+      defaultTaxRate: 16,
+      defaultTaxInclusive: false,
+      defaultTaxCode: "A"
+    }
+  });
+  assert.deepEqual(normalizedBusiness.taxSettings, {
+    defaultTaxCategory: "vat",
+    defaultTaxRate: 16,
+    defaultTaxInclusive: false
+  }, "authenticated business data must include the tax calculation settings used by the API");
+  assert.equal("taxPin" in normalizedBusiness.taxSettings, false, "tax credentials must not be exposed in the authenticated business response");
+  assert.equal("vatRegistrationNumber" in normalizedBusiness.taxSettings, false, "VAT identifiers must not be exposed in the authenticated business response");
+
   const result = await service.login({ identifier: "0712 345 678", passwordOrPin: "Secure pass 123!" });
   assert.equal(result.accessToken, "test-access-token", "local signup phone format should authenticate after logout");
 

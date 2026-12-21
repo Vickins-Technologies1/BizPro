@@ -47,6 +47,11 @@ type AuthTokenResponse = {
     currency: string;
     planTier: string;
     billingStatus: string;
+    taxSettings?: {
+      defaultTaxCategory: "vat" | "zero_rated" | "exempt" | "non_taxable" | "custom";
+      defaultTaxRate: number;
+      defaultTaxInclusive: boolean;
+    } | null;
   };
 };
 
@@ -406,7 +411,7 @@ export class AuthService {
 
   private issueToken(
     user: { _id: unknown; businessId: string; branchId?: string | null; role: string; fullName: string; ownerId?: string | null; permissions?: AccessPermission[] | null; roleLabel?: string | null },
-    business: { _id: unknown; externalId?: string | null; name: string; slug: string; industryKey?: string | null; businessType: string; currency: string; planTier: string; billingStatus: string },
+    business: { _id: unknown; externalId?: string | null; name: string; slug: string; industryKey?: string | null; businessType: string; currency: string; planTier: string; billingStatus: string; taxSettings?: { defaultTaxCategory?: "vat" | "zero_rated" | "exempt" | "non_taxable" | "custom" | null; defaultTaxRate?: number | null; defaultTaxInclusive?: boolean | null } | null },
     businessIdOverride?: string
   ): AuthTokenResponse {
     const businessId = businessIdOverride ?? user.businessId;
@@ -454,7 +459,7 @@ export class AuthService {
     };
   }
 
-  private normalizeBusiness(business: { _id: unknown; externalId?: string | null; name: string; slug: string; industryKey?: string | null; businessType: string; currency: string; planTier: string; billingStatus: string }) {
+  private normalizeBusiness(business: { _id: unknown; externalId?: string | null; name: string; slug: string; industryKey?: string | null; businessType: string; currency: string; planTier: string; billingStatus: string; taxSettings?: { defaultTaxCategory?: "vat" | "zero_rated" | "exempt" | "non_taxable" | "custom" | null; defaultTaxRate?: number | null; defaultTaxInclusive?: boolean | null } | null }) {
     return {
       id: business.externalId ?? String(business._id),
       name: business.name,
@@ -463,7 +468,14 @@ export class AuthService {
       businessType: business.businessType,
       currency: business.currency,
       planTier: business.planTier,
-      billingStatus: business.billingStatus
+      billingStatus: business.billingStatus,
+      taxSettings: business.taxSettings
+        ? {
+            defaultTaxCategory: business.taxSettings.defaultTaxCategory ?? "vat",
+            defaultTaxRate: Number(business.taxSettings.defaultTaxRate ?? 0),
+            defaultTaxInclusive: Boolean(business.taxSettings.defaultTaxInclusive ?? false)
+          }
+        : null
     };
   }
 
